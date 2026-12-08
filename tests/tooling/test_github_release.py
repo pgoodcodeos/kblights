@@ -68,7 +68,10 @@ class FakeGitHub:
             return {"status": self.status}
 
         if path.startswith("/releases/tags/"):
-            return self.existing
+            return self.existing if self.existing and not self.existing["draft"] else None
+
+        if path == "/releases?per_page=100&page=1":
+            return [self.existing] if self.existing else []
 
         if path == "/releases" and method == "POST":
             self.existing = {**data, "id": 1, "immutable": False}
@@ -155,12 +158,16 @@ class GitHubReleaseTests(unittest.TestCase):
 
                 self.assertEqual(api.mutations(), [])
 
-        with tempfile.TemporaryDirectory() as name:
-            root = Path(name)
-            fixture(root)
-            (root / "linux-arm64").rename(root / "unexpected")
-            with self.assertRaises(ValueError):
-                manager.assemble(root, COMMIT, RUN_ID, False)
+        for bundle in ("linux-amd64", "linux-arm64", "macos"):
+            with self.subTest(bundle=bundle), tempfile.TemporaryDirectory() as name:
+                root = Path(name)
+                fixture(root)
+                (root / bundle).rename(root / "unexpected")
+                api = FakeGitHub()
+                with self.assertRaises(ValueError):
+                    self.prepare(api, root)
+
+                self.assertEqual(api.mutations(), [])
 
     def test_checksums_and_file_sets_cannot_inject_paths(self):
         with tempfile.TemporaryDirectory() as name:
@@ -208,6 +215,34 @@ class GitHubReleaseTests(unittest.TestCase):
             api.calls.clear()
             self.prepare(api, root)
             self.assertEqual(api.mutations(), [])
+
+    def test_draft_requires_all_assets_in_the_final_remote_listing(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            fixture(root)
+            api = FakeGitHub()
+            with patch.object(manager, "release_assets",
+                side_effect=lambda *_: [asset for asset in api.assets if not asset["name"].endswith(".dmg")]):
+                with self.assertRaisesRegex(ValueError, "missing release assets"):
+                    self.prepare(api, root)
+
+            self.assertTrue(api.existing["draft"])
+
+    def test_draft_is_rechecked_after_final_asset_listing(self):
+        for field, value, error in (("draft", False, "no longer an editable draft"),
+            ("tag_name", "v9.9.9", "tag or source changed")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as name:
+                root = Path(name)
+                fixture(root)
+                api = FakeGitHub()
+
+                def list_assets(api, _identifier):
+                    api.existing[field] = value
+                    return api.assets
+
+                with patch.object(manager, "release_assets", side_effect=list_assets):
+                    with self.assertRaisesRegex(ValueError, error):
+                        self.prepare(api, root)
 
     def test_release_status_is_independent_of_mac_signing(self):
         for signed in (False, True):
