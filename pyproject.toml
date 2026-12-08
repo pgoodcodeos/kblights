@@ -1,6 +1,6 @@
 [project]
 name = "keyboardlights"
-version = "1.0.0"
+version = "1.0.1"
 description = "Configure legacy Cloud Nine C989 keyboards"
 maintainers = [{name = "oscoder47", email = "maintainer@pgoodcode.com"}]
 license = "Apache-2.0"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- Verify that the Linux and macOS installers and their checksums are present on GitHub before marking the release draft ready for review.
+
 ## 1.0.0
 
 - Initial public release.
