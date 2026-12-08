@@ -145,6 +145,33 @@ def assemble(directory, commit, run_id, signed):
     return files + [checksum]
 
 
+def find_release(api, tag):
+    """Look up a published release or find the matching draft in the authenticated list."""
+    published = api.request("GET", "/releases/tags/" + quote(tag, safe=""), missing_ok=True)
+    if published is not None:
+        return published
+
+    for page in range(1, 21):
+        releases = api.request("GET", f"/releases?per_page=100&page={page}")
+        for release in releases:
+            if release["tag_name"] == tag:
+                return release
+
+        if len(releases) < 100:
+            return None
+
+    raise ValueError("Unexpectedly large release list; inspect this tag manually.")
+
+
+def require_draft(api, identifier):
+    """Require the release to remain editable as a draft."""
+    current = api.request("GET", f"/releases/{identifier}")
+    if current.get("draft") is not True or current.get("immutable") is True:
+        raise ValueError("The release is no longer an editable draft.")
+
+    return current
+
+
 def release_assets(api, identifier):
     """Read the complete remote asset list, including pagination."""
     assets = []
@@ -157,14 +184,12 @@ def release_assets(api, identifier):
     raise ValueError("Unexpectedly large asset set; inspect this release manually.")
 
 
-def matching_draft_assets(api, draft, hashes):
-    """Preflight all existing assets before attempting any upload or resumption."""
-    assets = release_assets(api, draft["id"])
+def matching_draft_assets(api, identifier, hashes):
+    """Verify that each remote asset matches the expected name, state, and digest."""
+    assets = release_assets(api, identifier)
     names = [asset["name"] for asset in assets]
     if len(set(names)) != len(names):
         raise ValueError("Duplicate release asset names; inspect the draft manually.")
-
-    # Preflight every existing asset before uploading anything. Never overwrite an asset.
 
     for asset in assets:
         if (
@@ -176,7 +201,7 @@ def matching_draft_assets(api, draft, hashes):
                 "The draft has unexpected, incomplete, or changed assets. Inspect it manually; no asset was replaced."
             )
 
-    return names
+    return set(names)
 
 
 def create_draft(api, tag, commit, *, run_id, marker, signed):
@@ -206,10 +231,7 @@ def create_draft(api, tag, commit, *, run_id, marker, signed):
 def upload_missing_assets(api, identifier, files, hashes):
     """Recheck draft state before each upload and require the server's matching digest."""
     for path in files:
-        current = api.request("GET", f"/releases/{identifier}")
-        if current.get("draft") is not True or current.get("immutable") is True:
-            raise ValueError("The release was published while preparing assets; no further uploads are allowed.")
-
+        require_draft(api, identifier)
         uploaded = api.request("POST", f"releases/{identifier}/assets?name=" + quote(path.name, safe=""), file=path)
         if uploaded.get("digest") != hashes[path.name] or uploaded.get("state") != "uploaded":
             raise ValueError(
@@ -223,7 +245,7 @@ def prepare_draft(api, *, tag, commit, run_id, directory, signed):
     files = assemble(directory, commit, run_id, signed)
     hashes = {path.name: "sha256:" + file_sha256(path) for path in files}
     marker = f"<!-- keyboardlights-release:{commit}:{run_id} -->"
-    existing = api.request("GET", "/releases/tags/" + quote(tag, safe=""), missing_ok=True)
+    existing = find_release(api, tag)
     if existing is not None:
         if existing.get("draft") is not True or existing.get("immutable") is True:
             raise ValueError("An existing published or immutable release will never be changed.")
@@ -231,9 +253,9 @@ def prepare_draft(api, *, tag, commit, run_id, directory, signed):
         if existing.get("target_commitish") != commit or marker not in (existing.get("body") or ""):
             raise ValueError("An unrelated draft already uses this tag; inspect it manually. Nothing was changed.")
 
-        names = matching_draft_assets(api, existing, hashes)
-        missing = [path for path in files if path.name not in names]
         identifier = existing["id"]
+        names = matching_draft_assets(api, identifier, hashes)
+        missing = [path for path in files if path.name not in names]
     else:
         created = create_draft(api, tag, commit, run_id=run_id, marker=marker, signed=signed)
         identifier = created["id"]
@@ -241,7 +263,18 @@ def prepare_draft(api, *, tag, commit, run_id, directory, signed):
 
     verify_source(api, tag, commit)
     upload_missing_assets(api, identifier, missing, hashes)
+    if matching_draft_assets(api, identifier, hashes) != hashes.keys():
+        raise ValueError("The draft is missing release assets. Rerun preparation before publishing.")
+
     verify_source(api, tag, commit)
+    current = require_draft(api, identifier)
+    if (
+        current.get("tag_name") != tag
+        or current.get("target_commitish") != commit
+        or marker not in (current.get("body") or "")
+    ):
+        raise ValueError("The draft's tag or source changed while preparing assets. Inspect the draft manually.")
+
     print(f"Draft release ready for manual review: {tag}. No release was published or existing asset replaced.")
 
 

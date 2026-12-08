@@ -234,8 +234,10 @@ pushed version tags, never pull requests or manual builds.
 Commit the reviewed source to the default branch and tag it `v` followed by the
 value in `VERSION` (for example, `v1.0.0`). Pushing the tag starts the
 [release workflow](.github/workflows/ci.yml), which tests macOS and both Linux
-architectures, checks the artifacts, and prepares a draft
-release. Pull requests and manual runs produce test artifacts without a release draft.
+architectures. The release job attaches the universal macOS DMG, the Linux amd64
+and arm64 packages, checksums, and manifests to one draft. It verifies the full
+asset list on GitHub before reporting the draft ready. Pull requests and manual
+runs produce test artifacts without a release draft.
 
 Review the draft's installers, checksums, manifests, notes, and signing status,
 then publish it manually. The workflow never publishes a release automatically.
